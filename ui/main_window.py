@@ -100,7 +100,7 @@ class TextReader(QMainWindow):
         self.window_height = int(base_height * self.scale_factor)
         self.setMinimumSize(800, 400)  # 增加最小宽度
         self.resize(self.window_width, self.window_height)
-        self.setWindowTitle("代码阅读器")
+        self.setWindowTitle("LiteForge IDE")
         
         # 设置字体
         self.text_font_size = int(16 * self.scale_factor)
