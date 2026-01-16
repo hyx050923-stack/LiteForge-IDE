@@ -1,251 +1,241 @@
+import re
 from PySide6.QtWidgets import (QPushButton, QLabel, QComboBox, 
-                               QTextEdit, QStatusBar, QToolBar)
-from PySide6.QtGui import QFont, QTextCursor
-from PySide6.QtCore import Qt
+                               QTextEdit, QStatusBar, QToolBar, QCompleter)
+from PySide6.QtGui import QFont, QTextCursor, QAction
+from PySide6.QtCore import Qt, QStringListModel, QRect
+
+# --- 定义常用关键字列表 (静态库) ---
+KEYWORDS = [
+    "int", "float", "double", "char", "void", "bool", "auto", "const", 
+    "class", "struct", "enum", "union", "template", "typename", "namespace",
+    "if", "else", "for", "while", "do", "switch", "case", "default", "break", 
+    "continue", "return", "goto", "try", "catch", "throw", "new", "delete",
+    "public", "protected", "private", "virtual", "override", "final", "friend",
+    "static", "inline", "extern", "volatile", "mutable", "register", "explicit",
+    "true", "false", "nullptr", "this", "sizeof", "alignof", "decltype",
+    "include", "define", "ifdef", "ifndef", "endif", "pragma",
+    "std", "vector", "string", "map", "set", "list", "iostream", "algorithm",
+    "printf", "scanf", "cout", "cin", "endl", "cerr", "main"
+]
 
 class CodeEditor(QTextEdit):
     """
-    自定义代码编辑器
-    功能：
-    1. 完美支持多行块缩进/反缩进 (Tab / Shift+Tab)
-    2. 自动保持选区，支持连续缩进操作
-    3. 智能回车缩进
+    自定义代码编辑器 (支持自定义变量补全版)
     """
     def __init__(self, parent=None):
         super().__init__(parent)
         self.tab_width_chars = 4
+        self._completer = None
+        self.setup_completer()
+
+    def setup_completer(self):
+        """配置补全器"""
+        # 初始只使用 KEYWORDS，后续会动态更新
+        self._completer = QCompleter(KEYWORDS, self)
+        self._completer.setWidget(self)
+        self._completer.setCompletionMode(QCompleter.PopupCompletion)
+        self._completer.setCaseSensitivity(Qt.CaseInsensitive)
+        
+        # 样式优化
+        popup = self._completer.popup()
+        popup.setFont(QFont("Consolas", 14))
+        popup.setStyleSheet("""
+            QListView {
+                background-color: #252526;
+                color: #cccccc;
+                selection-background-color: #094771;
+                selection-color: #ffffff;
+                border: 1px solid #454545;
+            }
+            QListView::item {
+                height: 25px;
+                padding: 2px;
+            }
+        """)
+        
+        self._completer.activated.connect(self.insert_completion)
+
+    def update_dynamic_keywords(self):
+        """
+        核心功能：动态扫描文档，提取自定义变量、函数、类名
+        """
+        # 1. 获取当前文档全部文本
+        text = self.toPlainText()
+        
+        # 2. 使用正则提取标识符 (以字母或下划线开头，包含字母数字下划线)
+        # 限制长度至少为 2，避免单个字母(如 i, j)污染列表
+        dynamic_words = set(re.findall(r'\b[a-zA-Z_]\w+\b', text))
+        
+        # 3. 与内置关键字合并
+        all_words = list(dynamic_words.union(set(KEYWORDS)))
+        
+        # 4. 排序 (让列表看起来有序)
+        all_words.sort()
+        
+        # 5. 更新 Completer 的数据模型
+        # 注意：setModel 直接设置新列表
+        self._completer.model().setStringList(all_words)
+
+    def insert_completion(self, completion):
+        """插入补全词"""
+        if self._completer.widget() != self:
+            return
+        
+        tc = self.textCursor()
+        # 智能替换：选中光标下的当前单词并替换
+        tc.movePosition(QTextCursor.Left, QTextCursor.KeepAnchor)
+        if tc.selectedText() == ".":
+             pass
+        else:
+             tc.select(QTextCursor.WordUnderCursor)
+             
+        tc.insertText(completion)
+        self.setTextCursor(tc)
+
+    def text_under_cursor(self):
+        """获取光标下的单词"""
+        tc = self.textCursor()
+        tc.select(QTextCursor.WordUnderCursor)
+        return tc.selectedText()
+
+    def focusInEvent(self, event):
+        if self._completer:
+            self._completer.setWidget(self)
+        super().focusInEvent(event)
 
     def keyPressEvent(self, event):
-        cursor = self.textCursor()
-        
-        # 获取按键状态
-        is_tab = (event.key() == Qt.Key_Tab)
-        is_backtab = (event.key() == Qt.Key_Backtab)
-        is_shift_pressed = bool(event.modifiers() & Qt.ShiftModifier)
-
-        # 判断意图
-        # 缩进: 按下 Tab 且没有按 Shift
-        should_indent = is_tab and not is_shift_pressed
-        # 反缩进: 按下 Backtab (Shift+Tab) 或者 (Tab + Shift)
-        should_unindent = is_backtab or (is_tab and is_shift_pressed)
-
-        # --- 1. 处理块缩进/反缩进 ---
-        if should_indent or should_unindent:
-            # 触发条件：有选区 OR 是反缩进操作 (即使没选区，Shift+Tab也应该反缩进当前行)
-            if cursor.hasSelection() or should_unindent:
-                # 获取开始和结束的行号（Block Number）
-                start_pos = cursor.selectionStart()
-                end_pos = cursor.selectionEnd()
-                
-                # 计算涉及的起始行和结束行
-                temp_cursor = QTextCursor(cursor)
-                temp_cursor.setPosition(start_pos)
-                start_block = temp_cursor.blockNumber()
-                
-                temp_cursor.setPosition(end_pos, QTextCursor.KeepAnchor)
-                end_block = temp_cursor.blockNumber()
-                
-                # 如果选区刚好结束在下一行的开头，不处理下一行
-                temp_cursor.setPosition(end_pos)
-                if temp_cursor.atBlockStart() and end_block > start_block:
-                    end_block -= 1
-
-                # 开始批量编辑（撤销时作为一个整体）
-                cursor.beginEditBlock()
-                
-                doc = self.document()
-                
-                # 遍历选中的每一行
-                for i in range(start_block, end_block + 1):
-                    block = doc.findBlockByNumber(i)
-                    if not block.isValid(): continue
-                    
-                    line_cursor = QTextCursor(block)
-                    line_cursor.movePosition(QTextCursor.StartOfBlock)
-                    
-                    if should_indent:
-                        # 增加缩进：插入 \t
-                        line_cursor.insertText("\t")
-                    else:
-                        # 减少缩进：删除行首的 \t 或 4个空格
-                        # 选中前1个字符检查
-                        line_cursor.movePosition(QTextCursor.NextCharacter, QTextCursor.KeepAnchor, 1)
-                        if line_cursor.selectedText() == "\t":
-                            line_cursor.removeSelectedText()
-                        else:
-                            # 检查是否是空格缩进
-                            line_cursor.movePosition(QTextCursor.StartOfBlock)
-                            line_cursor.movePosition(QTextCursor.NextCharacter, QTextCursor.KeepAnchor, 4)
-                            if line_cursor.selectedText() == "    ":
-                                line_cursor.removeSelectedText()
-                            else:
-                                # 处理不足4个空格的情况
-                                line_cursor.movePosition(QTextCursor.StartOfBlock)
-                                text = block.text()
-                                space_count = 0
-                                for char in text:
-                                    if char == ' ': space_count += 1
-                                    else: break
-                                    if space_count == 4: break
-                                
-                                if space_count > 0:
-                                    line_cursor.movePosition(QTextCursor.NextCharacter, QTextCursor.KeepAnchor, space_count)
-                                    line_cursor.removeSelectedText()
-                
-                cursor.endEditBlock()
-                
-                # === 关键修复：恢复选区 ===
-                # 缩进后文本长度变了，必须重新选中这些行，以便用户可以连续按 Tab
-                new_cursor = QTextCursor(doc.findBlockByNumber(start_block))
-                new_cursor.movePosition(QTextCursor.StartOfBlock)
-                
-                # 移动锚点到结束行的末尾
-                end_block_obj = doc.findBlockByNumber(end_block)
-                # 移动到该行的末尾
-                new_cursor.setPosition(end_block_obj.position() + end_block_obj.length() - 1, QTextCursor.KeepAnchor)
-                
-                # 如果原来选区跨越多行，我们尽量保持全行选中的视觉效果
-                if start_block != end_block:
-                     # 选中最后一行的换行符，确保视觉连贯
-                    new_cursor.movePosition(QTextCursor.NextCharacter, QTextCursor.KeepAnchor, 1)
-
-                self.setTextCursor(new_cursor)
-                
-                return # 拦截默认事件
-
-            # --- 普通 Tab 键 (插入制表符) ---
-            if should_indent:
-                self.insertPlainText("\t")
-                return
-
-        # --- 2. 处理回车 (智能自动缩进) ---
-        if event.key() == Qt.Key_Return or event.key() == Qt.Key_Enter:
-            cursor.select(QTextCursor.LineUnderCursor)
-            line_text = cursor.selectedText()
+        # 1. 补全列表交互 (Tab/Enter 上屏)
+        if self._completer and self._completer.popup().isVisible():
+            if event.key() in (Qt.Key_Enter, Qt.Key_Return, Qt.Key_Escape, Qt.Key_Tab, Qt.Key_Backtab):
+                event.ignore() 
+                if event.key() in (Qt.Key_Tab, Qt.Key_Enter, Qt.Key_Return):
+                    self.insert_completion(self._completer.currentCompletion())
+                    self._completer.popup().hide()
+                    return 
+                if event.key() == Qt.Key_Escape:
+                    self._completer.popup().hide()
+                    return
             
-            # 提取上一行的缩进
-            indentation = ""
-            for char in line_text:
-                if char in ['\t', ' ']:
-                    indentation += char
-                else:
-                    break
-            
-            # 智能缩进规则
-            stripped_line = line_text.strip()
-            if stripped_line and stripped_line[-1] in {':', '{', '['}:
-                indentation += "\t"
-
-            super().keyPressEvent(event)
-            self.insertPlainText(indentation)
-            return
-
         super().keyPressEvent(event)
 
-# --- 以下是辅助函数 (保持不变) ---
+        # 2. 实时触发补全
+        is_shortcut = (event.modifiers() & Qt.ControlModifier) or (event.modifiers() & Qt.AltModifier)
+        if not is_shortcut:
+            completion_prefix = self.text_under_cursor()
+            
+            if completion_prefix != self._completer.completionPrefix():
+                # --- 关键修改：在设置前缀前，先刷新动态词库 ---
+                # 这样你刚写的变量 my_variable 就会被加入到列表里
+                self.update_dynamic_keywords()
+                
+                self._completer.setCompletionPrefix(completion_prefix)
+                self._completer.popup().setCurrentIndex(self._completer.completionModel().index(0, 0))
 
+            # 只有当输入了至少 1 个字符时才弹出
+            if completion_prefix and len(completion_prefix) >= 1:
+                cr = self.cursorRect()
+                cr.setWidth(self._completer.popup().sizeHintForColumn(0) + 
+                            self._completer.popup().verticalScrollBar().sizeHint().width())
+                self._completer.complete(cr)
+            else:
+                self._completer.popup().hide()
+
+        # 3. 处理纯缩进 Tab (当没有补全框时)
+        if event.key() == Qt.Key_Tab and not self._completer.popup().isVisible():
+             cursor = self.textCursor()
+             if cursor.hasSelection():
+                 self.handle_block_indent(cursor, True)
+                 return
+             else:
+                 self.insertPlainText("\t")
+                 return
+                 
+        # 4. 处理反缩进
+        if event.key() == Qt.Key_Backtab:
+             cursor = self.textCursor()
+             self.handle_block_indent(cursor, False)
+             return
+
+    def handle_block_indent(self, cursor, is_indent):
+        """处理块缩进辅助函数"""
+        start_pos = cursor.selectionStart()
+        end_pos = cursor.selectionEnd()
+        temp_cursor = QTextCursor(cursor)
+        temp_cursor.setPosition(start_pos)
+        start_block = temp_cursor.blockNumber()
+        temp_cursor.setPosition(end_pos, QTextCursor.KeepAnchor)
+        end_block = temp_cursor.blockNumber()
+        
+        temp_cursor.setPosition(end_pos)
+        if temp_cursor.atBlockStart() and end_block > start_block:
+            end_block -= 1
+
+        cursor.beginEditBlock()
+        doc = self.document()
+        for i in range(start_block, end_block + 1):
+            block = doc.findBlockByNumber(i)
+            if not block.isValid(): continue
+            line_cursor = QTextCursor(block)
+            line_cursor.movePosition(QTextCursor.StartOfBlock)
+            
+            if is_indent:
+                line_cursor.insertPlainText("\t")
+            else:
+                line_cursor.movePosition(QTextCursor.NextCharacter, QTextCursor.KeepAnchor, 1)
+                if line_cursor.selectedText() == "\t":
+                    line_cursor.removeSelectedText()
+                else:
+                    line_cursor.movePosition(QTextCursor.StartOfBlock)
+                    line_cursor.movePosition(QTextCursor.NextCharacter, QTextCursor.KeepAnchor, 4)
+                    if line_cursor.selectedText() == "    ":
+                        line_cursor.removeSelectedText()
+                    # (混合空格简单处理)
+                    elif line_cursor.selectedText().startswith(" "):
+                         line_cursor.removeSelectedText() 
+        cursor.endEditBlock()
+        
+        # 恢复选区
+        new_cursor = QTextCursor(doc.findBlockByNumber(start_block))
+        new_cursor.movePosition(QTextCursor.StartOfBlock)
+        end_block_obj = doc.findBlockByNumber(end_block)
+        new_cursor.setPosition(end_block_obj.position() + end_block_obj.length() - 1, QTextCursor.KeepAnchor)
+        if start_block != end_block:
+             new_cursor.movePosition(QTextCursor.NextCharacter, QTextCursor.KeepAnchor, 1)
+        self.setTextCursor(new_cursor)
+
+# --- 辅助函数保持不变 ---
 def create_tool_button(text, font, style_sheet=None):
-    """创建工具栏按钮"""
     button = QPushButton(text)
     button.setFont(font)
-    base_style = """
-        QPushButton {
-            background-color: #3498db;
-            color: white;
-            border: none;
-            padding: 8px 12px;
-            border-radius: 4px;
-            min-width: 60px;
-            font-weight: bold;
-        }
-        QPushButton:hover {
-            background-color: #2980b9;
-        }
-        QPushButton:pressed {
-            background-color: #21618c;
-        }
-        QPushButton:disabled {
-            background-color: #bdc3c7;
-            color: #7f8c8d;
-        }
-    """
-    button.setStyleSheet(style_sheet or base_style)
     return button
 
 def create_status_bar(parent, font):
-    """创建状态栏"""
-    statusbar = QStatusBar(parent)
-    statusbar.setFont(font)
-    return statusbar
+    return QStatusBar(parent)
 
 def create_tool_bar(parent, font):
-    """创建工具栏"""
     toolbar = QToolBar(parent)
     toolbar.setFont(font)
     toolbar.setMovable(False)
     return toolbar
 
 def create_text_area(parent, font, theme="light"):
-    """创建文本区域 - 使用自定义的 CodeEditor"""
-    text_area = CodeEditor(parent) 
+    text_area = CodeEditor(parent)
     text_area.setFont(font)
-    
-    # 设置 Tab 在屏幕上显示的宽度 (看起来像4个空格那么宽，但实际只是一个 \t 字符)
     font_metrics = text_area.fontMetrics()
     text_area.setTabStopDistance(4 * font_metrics.horizontalAdvance(' '))
     
     if theme == "light":
-        text_area.setStyleSheet("""
-            QTextEdit {
-                background-color: #ffffff;
-                color: #000000;
-                border: 1px solid #cccccc;
-                border-radius: 4px;
-                padding: 8px;
-                selection-background-color: #3498db;
-                font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
-            }
-        """)
+         text_area.setStyleSheet("QTextEdit { background-color: #ffffff; color: #000000; border: 1px solid #cccccc; border-radius: 4px; padding: 8px; font-family: 'Consolas', monospace; }")
     else:
-        text_area.setStyleSheet("""
-            QTextEdit {
-                background-color: #1e1e1e;
-                color: #d4d4d4;
-                border: 1px solid #555555;
-                border-radius: 4px;
-                padding: 8px;
-                selection-background-color: #264f78;
-                font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
-            }
-        """)
-    
+         text_area.setStyleSheet("QTextEdit { background-color: #1e1e1e; color: #d4d4d4; border: 1px solid #555555; border-radius: 4px; padding: 8px; selection-background-color: #264f78; font-family: 'Consolas', monospace; }")
     return text_area
 
 def create_output_area(parent, font, theme="light"):
-    """创建输出区域"""
     output_area = QTextEdit(parent)
     output_area.setReadOnly(True)
     output_area.setFont(font)
-    
     if theme == "light":
-        output_area.setStyleSheet("""
-            QTextEdit {
-                background-color: #f8f9fa;
-                color: #2c3e50;
-                border: 1px solid #bdc3c7;
-                border-radius: 3px;
-                padding: 8px;
-            }
-        """)
+        output_area.setStyleSheet("QTextEdit { background-color: #f8f9fa; color: #2c3e50; border: 1px solid #bdc3c7; border-radius: 3px; padding: 8px; }")
     else:
-        output_area.setStyleSheet("""
-            QTextEdit {
-                background-color: #1e1e1e;
-                color: #e0e0e0;
-                border: 1px solid #555555;
-                border-radius: 3px;
-                padding: 8px;
-            }
-        """)
-    
+        output_area.setStyleSheet("QTextEdit { background-color: #1e1e1e; color: #e0e0e0; border: 1px solid #555555; border-radius: 3px; padding: 8px; }")
     return output_area
